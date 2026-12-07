@@ -36,7 +36,7 @@ export function memberStatement(state, member, today = todayISO()) {
         stillToPay: l.outstandingPrincipal,
         lateAmount: round2(l.overduePrincipal + l.overdueInterest + l.lateFeesDue),
         lateCount: late.length,
-        closed: l.fullyPaid || l.effectiveStatus === "completed",
+        closed: l.fullyPaid || l.effectiveStatus === "completed" || l.effectiveStatus === "closed",
         writtenOff: l.isWrittenOff,
         next: next ? { index: next.index, dueDate: next.dueDate, amount: round2(next.principalLeft + next.interestLeft + (next.lateFeeDue || 0)) } : null,
         emis: l.installments.length,

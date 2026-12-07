@@ -12,6 +12,7 @@ const FILTERS = [
   ["active", "Active"],
   ["overdue", "Late"],
   ["completed", "Closed"],
+  ["closed", "Closed early"],
   ["defaulted", "Not paying"],
 ];
 
