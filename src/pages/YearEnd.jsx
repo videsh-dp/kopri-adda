@@ -23,11 +23,12 @@ const MANUAL_CHOICES = [
 ];
 
 export default function YearEnd() {
-  const { state, saveYearEnd, settleYearEnd } = useKopri();
+  const { state, saveYearEnd, settleYearEnd, reopenYearEnd, closedThrough } = useKopri();
   const currentFY = financialYearOf(todayISO(), state.rules.financialYearStart || "04-01");
   const [year, setYear] = useState(String(currentFY));
   const [confirmSettle, setConfirmSettle] = useState(false);
   const [confirmAllocate, setConfirmAllocate] = useState(false);
+  const [confirmReopen, setConfirmReopen] = useState(false);
   // The FY starts on the configured month/day (Kopri Rules) and runs a year.
   const fyStart = state.rules.financialYearStart || "04-01";
   const fyEnd = financialYearBounds(year, fyStart).yearEndDate;
@@ -60,6 +61,12 @@ export default function YearEnd() {
   const totalPayout = result.allocations.reduce((s, a) => s + Math.max(0, a.settlement), 0);
   const totalShares = Math.round(result.allocations.reduce((s, a) => s + a.profitShare, 0) * 100) / 100;
   const sharesMatch = Math.abs(totalShares - result.distributable) < 1;
+  // A loss year closes too: each member's part of the loss comes off their
+  // balance, split the same way profit would be.
+  const isLoss = result.distributable < -0.5;
+  const canSave = sharesMatch && (result.allocations.length > 0 || Math.abs(result.distributable) <= 0.5);
+  // Only the newest closed year can be reopened.
+  const isLatestClosed = !!existing && existing.yearEndDate === closedThrough;
   const unpaid = result.unpaidInterest || [];
   const unpaidTotal = Math.round(unpaid.reduce((s, u) => s + u.amount, 0) * 100) / 100;
   const treatedCount = unpaid.filter((u) => u.action !== UNPAID_INTEREST_RULES.CARRY_FORWARD).length;
@@ -94,8 +101,12 @@ export default function YearEnd() {
     {
       title: "Check the profit and save the split",
       text: existing
-        ? `Saved. ${formatINR(result.distributable)} shared among ${result.allocations.length} members.`
-        : `${formatINR(result.distributable)} to share among ${result.allocations.length} members after the reserve and manager's share. Check the list, then tap "Save allocation".`,
+        ? isLoss
+          ? `Saved. The loss of ${formatINR(-result.distributable)} was shared among ${result.allocations.length} members.`
+          : `Saved. ${formatINR(result.distributable)} shared among ${result.allocations.length} members.`
+        : isLoss
+          ? `This year made a loss of ${formatINR(-result.distributable)}. It will be shared among ${result.allocations.length} members. Check the list, then tap "Save allocation".`
+          : `${formatINR(result.distributable)} to share among ${result.allocations.length} members after the reserve and manager's share. Check the list, then tap "Save allocation".`,
       done: !!existing,
       action: { label: "Show the split", onClick: () => scrollTo("ye-allocate") },
     },
@@ -124,7 +135,7 @@ export default function YearEnd() {
     ["Gross profit", result.grossProfit, null],
     ["Reserve (reserve rate)", result.reserve, false],
     ["Manager's charges", result.managerCharges, false],
-    ["Distributable profit", result.distributable, null],
+    [isLoss ? "Loss to share" : "Distributable profit", result.distributable, null],
   ];
 
   return (
@@ -150,7 +161,7 @@ export default function YearEnd() {
             </Badge>
           ) : existing ? (
             <Badge tone="amber" dot>
-              Allocated, not settled
+              Closed, not paid yet
             </Badge>
           ) : (
             <Badge tone="gray">Not yet computed</Badge>
@@ -164,8 +175,30 @@ export default function YearEnd() {
         <StatCard label="Gross profit" value={formatINR(result.grossProfit)} foot={`FY ${fyLabel}`} color="var(--green)" />
         <StatCard label="Reserve held" value={formatINR(result.reserve)} foot={`${state.rules.reserveRate || 0}% of gross`} color="var(--amber)" />
         <StatCard label="Manager charges" value={formatINR(result.managerCharges)} foot={`${state.rules.managerChargesRate || 0}% of gross`} color="var(--violet)" />
-        <StatCard label="Distributable profit" value={formatINR(result.distributable)} foot={`${result.allocations.length} members eligible`} color="var(--primary)" />
+        <StatCard
+          label={isLoss ? "Loss to share" : "Distributable profit"}
+          value={formatINR(result.distributable)}
+          foot={`${result.allocations.length} members eligible`}
+          color={isLoss ? "var(--red)" : "var(--primary)"}
+        />
       </div>
+
+      {existing && (
+        <div className="alert alert-green year-closed-note">
+          <div>
+            <b>FY {fyLabel} is closed.</b> Entries up to {formatDate(existing.yearEndDate)} are locked so the books can't change by mistake.
+            {isLatestClosed ? " Need to fix something? Tap \"Reopen year\" below." : " To change it, reopen the newer years first."}
+          </div>
+        </div>
+      )}
+      {!existing && isLoss && (
+        <div className="alert alert-amber">
+          <div>
+            This year made a <b>loss of {formatINR(-result.distributable)}</b>. You can still close the year: each member's part of the loss comes off
+            their balance, split the same way profit would be ({distributionLabel?.toLowerCase()}).
+          </div>
+        </div>
+      )}
 
       <div className="row" style={{ alignItems: "flex-start" }}>
         <Card title="Profit Waterfall" sub="From income collected to what members split" pad className="grow">
@@ -219,7 +252,7 @@ export default function YearEnd() {
                 .sort((a, b) => (editingCustom ? b.capital - a.capital : b.profitShare - a.profitShare))
                 .map((a) => {
                   const m = memberById[a.memberId];
-                  const pct = result.distributable > 0 ? ((a.profitShare / result.distributable) * 100).toFixed(1) : "0";
+                  const pct = Math.abs(result.distributable) > 0.005 ? ((a.profitShare / result.distributable) * 100).toFixed(1) : "0";
                   return (
                     <div key={a.memberId} className="spread" style={{ padding: "8px 4px", borderBottom: "1px solid var(--border)" }}>
                       <div className="member-cell">
@@ -235,7 +268,7 @@ export default function YearEnd() {
                         <div className="num" style={{ width: 120 }}>
                           <NumberInput
                             value={customShares[a.memberId] ?? ""}
-                            min="0"
+                            min={isLoss ? undefined : "0"}
                             placeholder="0"
                             onChange={(e) => setCustomShares((c) => ({ ...c, [a.memberId]: e.target.value }))}
                           />
@@ -243,7 +276,7 @@ export default function YearEnd() {
                       ) : (
                         <div className="num">
                           <div style={{ fontWeight: 750 }}>{formatINR(a.profitShare)}</div>
-                          <div className="small faint">{pct}% of profit</div>
+                          <div className="small faint">{pct}% of {isLoss ? "loss" : "profit"}</div>
                         </div>
                       )}
                     </div>
@@ -274,9 +307,12 @@ export default function YearEnd() {
             </div>
             <div className="row">
               {!existing && (
-                <Button variant="primary" onClick={() => setConfirmAllocate(true)} disabled={result.distributable <= 0 || !sharesMatch}>
+                <Button variant="primary" onClick={() => setConfirmAllocate(true)} disabled={!canSave}>
                   Save allocation
                 </Button>
+              )}
+              {isLatestClosed && (
+                <Button onClick={() => setConfirmReopen(true)}>Reopen year</Button>
               )}
               {existing && !existing.settled && (
                 <Button variant="primary" onClick={() => setConfirmSettle(true)}>
@@ -426,8 +462,15 @@ export default function YearEnd() {
         }
       >
         <p className="muted">
-          This records <b>{formatINR(result.distributable)}</b> of distributable profit as a <b>PROFIT_ALLOCATION</b> event per member in
-          the ledger.
+          {isLoss ? (
+            <>
+              This takes the loss of <b>{formatINR(-result.distributable)}</b> off members' balances, one entry per member in the ledger.
+            </>
+          ) : (
+            <>
+              This records <b>{formatINR(result.distributable)}</b> of distributable profit as one entry per member in the ledger.
+            </>
+          )}
           {treatedCount > 0 && (
             <>
               {" "}
@@ -436,6 +479,42 @@ export default function YearEnd() {
             </>
           )}
         </p>
+        <p className="muted" style={{ marginTop: 8 }}>
+          It also <b>closes FY {fyLabel}</b>: entries up to {formatDate(fyEnd)} can't be added, changed or deleted until you reopen the year.
+        </p>
+      </Modal>
+
+      {/* Confirm reopen */}
+      <Modal
+        open={confirmReopen}
+        onClose={() => setConfirmReopen(false)}
+        title={`Reopen FY ${fyLabel}?`}
+        footer={
+          <>
+            <Button onClick={() => setConfirmReopen(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (reopenYearEnd(String(year))) toast(`FY ${fyLabel} reopened. Fix what you need, then save the split again.`);
+                setConfirmReopen(false);
+                setCustomShares({});
+              }}
+            >
+              Reopen year
+            </Button>
+          </>
+        }
+      >
+        <p className="muted">
+          This removes the year's profit split{existing?.settled ? " and the payout entries" : ""} from the ledger and unlocks entries up to{" "}
+          {formatDate(fyEnd)}. Nothing else is deleted.
+        </p>
+        {existing?.settled && (
+          <div className="alert alert-amber" style={{ marginTop: 10 }}>
+            Members were already paid on {formatDate(existing.settledDate)}. After fixing the year, save the split and tap "Settle & payout" again so the
+            books show the payouts.
+          </div>
+        )}
       </Modal>
 
       {/* Confirm settle */}

@@ -16,9 +16,16 @@
 // ---------------------------------------------------------------------------
 
 import { DEFAULT_RULES } from "../lib/constants.js";
-import { uid, todayISO, round2 } from "../lib/format.js";
+import { uid, todayISO, round2, formatDate } from "../lib/format.js";
 import { buildDemoState } from "../lib/demoData.js";
-import { loanReferralError, unpaidInterestEvents } from "../lib/calculations.js";
+import {
+  loanReferralError,
+  unpaidInterestEvents,
+  effectiveChange,
+  pickDepositRules,
+  depositRulesChanged,
+  FIRST_MONTH,
+} from "../lib/calculations.js";
 
 const INTEREST_TREATMENT_TYPES = ["INTEREST_CAPITALIZED", "INTEREST_TO_ARREARS", "INTEREST_WAIVED"];
 
@@ -113,11 +120,108 @@ export function seedRoot() {
   return sanitizeRoot({ version: ROOT_VERSION, settings: { theme: "light" }, activeKopriId: book.id, kopris: [book] });
 }
 
+
+// ---------------------------------------------------------------------------
+// Closed years
+//
+// A financial year is closed once its profit split is saved on the Year End
+// page. From then on nothing dated in that year (or earlier) can be added,
+// changed or deleted, and the year's own payout entries stay as they are.
+// "Reopen year" (latest closed year first) undoes the split and payouts so
+// the year can be corrected and closed again.
+// ---------------------------------------------------------------------------
+
+const YEAR_END_TYPES = ["PROFIT_ALLOCATION", "MEMBER_SETTLEMENT", "MANAGER_PAYOUT"];
+
+// The last date that is locked, or "" when no year is closed.
+export function closedThrough(book) {
+  return (book?.yearEnds || []).reduce((max, y) => (y.yearEndDate && y.yearEndDate > max ? y.yearEndDate : max), "");
+}
+
+export function latestClosedYear(book) {
+  const through = closedThrough(book);
+  return (book?.yearEnds || []).find((y) => y.yearEndDate === through) || null;
+}
+
+// Which year-end an entry was made by (payouts are dated on the day they
+// were paid, after the year itself).
+function yearEndTag(e) {
+  if (e.yearEnd) return String(e.yearEnd);
+  if (YEAR_END_TYPES.includes(e.type)) {
+    const m = /^FY (\d{4})\b/.exec(e.description || "");
+    if (m) return m[1];
+  }
+  return "";
+}
+
+export function isEventLocked(book, e) {
+  if (!e) return false;
+  const through = closedThrough(book);
+  if (!through) return false;
+  if (e.date && e.date <= through) return true;
+  const tag = yearEndTag(e);
+  return !!tag && (book.yearEnds || []).some((y) => y.year === tag);
+}
+
+function lockMessage(book) {
+  const through = closedThrough(book);
+  return `The books are closed up to ${formatDate(through)}. To change anything before then, reopen the year on the Year End page.`;
+}
+
+// Why an action is refused because of a closed year, or "" when it is fine.
+export function lockError(book, action) {
+  const through = closedThrough(book);
+  if (!book || !through) return "";
+  const locked = (date) => !!date && date <= through;
+  const lockedMonth = (ym) => !!ym && ym <= through.slice(0, 7);
+  switch (action.type) {
+    case "ADD_EVENT":
+      return locked(action.event?.date || todayISO()) ? lockMessage(book) : "";
+    case "UPDATE_EVENT": {
+      const e = book.events.find((x) => x.id === action.id);
+      return isEventLocked(book, e) || locked(action.patch?.date) ? lockMessage(book) : "";
+    }
+    case "DELETE_EVENT":
+      return isEventLocked(book, book.events.find((x) => x.id === action.id)) ? lockMessage(book) : "";
+    case "ADD_LOAN":
+      return action.disbursement && locked(action.loan?.startDate || todayISO()) ? lockMessage(book) : "";
+    case "UPDATE_LOAN": {
+      const old = book.loans.find((l) => l.id === action.id);
+      if (!old) return "";
+      const p = action.patch || {};
+      const moves = ["principal", "startDate", "memberId"].some((k) => k in p && String(p[k]) !== String(old[k]));
+      return moves && (locked(old.startDate) || locked(p.startDate)) ? lockMessage(book) : "";
+    }
+    case "UPDATE_RULES":
+      return depositRulesChanged(book.rules, action.rules) && lockedMonth(action.effectiveFrom)
+        ? `Deposit rules can't change for a closed year. Pick a month after ${formatDate(through)}.`
+        : "";
+    case "UPDATE_MEMBER": {
+      const m = book.members.find((x) => x.id === action.id);
+      const p = action.patch || {};
+      const changes = m && "monthlyDeposit" in p && String(p.monthlyDeposit ?? "") !== String(m.monthlyDeposit ?? "");
+      return changes && lockedMonth(action.effectiveFrom)
+        ? `The deposit amount can't change for a closed year. Pick a month after ${formatDate(through)}.`
+        : "";
+    }
+    case "SAVE_YEAR_END":
+      return locked(action.yearEnd?.yearEndDate) ? `FY ${action.yearEnd.year} is already closed. Reopen it first.` : "";
+    case "REOPEN_YEAR_END": {
+      const latest = latestClosedYear(book);
+      if (!latest) return "";
+      return latest.year !== String(action.year) ? `Reopen FY ${latest.year} first. Years reopen newest first.` : "";
+    }
+    default:
+      return "";
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Book-level reducer — the old single-Kopri reducer, unchanged semantics
 // ---------------------------------------------------------------------------
 
 function bookReducer(book, action) {
+  if (lockError(book, action)) return book;
   switch (action.type) {
     case "ADD_MEMBER": {
       const member = { id: uid("m"), joinedAt: todayISO(), status: "active", role: "depositor", notes: "", phone: "", email: "", ...action.member };
@@ -146,6 +250,17 @@ function bookReducer(book, action) {
     case "UPDATE_MEMBER": {
       const update = (m) => {
         const next = { ...m, ...action.patch };
+        // A new deposit amount applies from a chosen month (this month by
+        // default); earlier months keep the amount they had.
+        if ("monthlyDeposit" in action.patch && String(action.patch.monthlyDeposit ?? "") !== String(m.monthlyDeposit ?? "")) {
+          // No deposits yet: nothing to protect, so it applies from the start.
+          const hasDeposits = book.events.some((e) => e.memberId === m.id && e.type === "MEMBER_CONTRIBUTION");
+          const from = action.effectiveFrom || (hasDeposits ? todayISO().slice(0, 7) : FIRST_MONTH);
+          next.depositHistory = from <= FIRST_MONTH
+            ? undefined
+            : effectiveChange(m.depositHistory, { monthlyDeposit: m.monthlyDeposit }, { monthlyDeposit: next.monthlyDeposit }, from);
+          if (!next.depositHistory) delete next.depositHistory;
+        }
         // Remember when a member stopped, so their deposit schedule ends there.
         if (next.status === "inactive" && m.status !== "inactive" && !next.inactiveSince) next.inactiveSince = todayISO();
         if (next.status === "active") delete next.inactiveSince;
@@ -245,8 +360,33 @@ function bookReducer(book, action) {
         ),
       };
 
-    case "UPDATE_RULES":
-      return { ...book, rules: { ...book.rules, ...action.rules } };
+    case "UPDATE_RULES": {
+      const rules = { ...book.rules, ...action.rules };
+      // Deposit amount / due day / deadline / late fee changes apply from a
+      // chosen month (this month by default), so past months keep their grade.
+      if (depositRulesChanged(book.rules, action.rules)) {
+        const hasDeposits = book.events.some((e) => e.type === "MEMBER_CONTRIBUTION");
+        const from = action.effectiveFrom || (hasDeposits ? todayISO().slice(0, 7) : FIRST_MONTH);
+        if (from <= FIRST_MONTH) delete rules.depositRuleHistory;
+        else rules.depositRuleHistory = effectiveChange(book.rules.depositRuleHistory, pickDepositRules(book.rules), pickDepositRules(rules), from);
+      }
+      return { ...book, rules };
+    }
+
+    case "REOPEN_YEAR_END": {
+      const y = (book.yearEnds || []).find((x) => x.year === String(action.year));
+      if (!y) return book;
+      const year = String(y.year);
+      const madeByYear = (e) =>
+        (e.type === "PROFIT_ALLOCATION" && e.date === y.yearEndDate) ||
+        (INTEREST_TREATMENT_TYPES.includes(e.type) && e.yearEnd === year) ||
+        (YEAR_END_TYPES.includes(e.type) && yearEndTag(e) === year);
+      return {
+        ...book,
+        yearEnds: book.yearEnds.filter((x) => x.year !== year),
+        events: book.events.filter((e) => !madeByYear(e)),
+      };
+    }
 
     case "SAVE_YEAR_END": {
       const y = action.yearEnd;
@@ -262,6 +402,7 @@ function bookReducer(book, action) {
           account: "cash",
           reference: "",
           description: `FY ${y.year} profit allocation`,
+          yearEnd: String(y.year),
           createdAt: new Date().toISOString(),
         }));
       // Unpaid interest at year end: one non-cash entry per treated loan.
@@ -292,6 +433,7 @@ function bookReducer(book, action) {
           account: "cash",
           reference: "",
           description: `FY ${y.year} settlement payout (capital + profit)`,
+          yearEnd: String(y.year),
           createdAt: new Date().toISOString(),
         }));
       // The manager's share was taken off profit at year end; pay it out now.
@@ -307,6 +449,7 @@ function bookReducer(book, action) {
           account: "cash",
           reference: "",
           description: `FY ${y.year} manager's share (${book.rules?.managerChargesRate ?? ""}% of profit)`,
+          yearEnd: String(y.year),
           createdAt: new Date().toISOString(),
         });
       }
@@ -382,6 +525,14 @@ export function rootReducer(root, action) {
 
     case "SET_SETTINGS":
       return { ...root, settings: { ...root.settings, ...action.patch } };
+
+    case "RESTORE_ROOT": {
+      // Replace every Kopri with the ones from a backup file; this device
+      // keeps its own theme and language.
+      const incoming = sanitizeRoot(action.root);
+      if (!incoming) return root;
+      return { ...incoming, settings: { ...(incoming.settings || {}), ...(root.settings || {}) } };
+    }
 
     case "LOAD_FROM_TAB": {
       // Cross-tab update: take incoming kopris but keep this tab's theme preference

@@ -11,6 +11,9 @@ import {
   PROFIT_DISTRIBUTION,
   DEPOSIT_LATE_FEE,
 } from "../lib/constants.js";
+import { depositRulesChanged } from "../lib/calculations.js";
+import { todayISO } from "../lib/format.js";
+import { EffectiveFromField } from "../components/modals.jsx";
 
 const RATE_UNIT_OPTIONS = [
   ["monthly", "Per month"],
@@ -24,6 +27,7 @@ export default function Rules() {
     return { ...rest };
   });
   const [saved, setSaved] = useState(false);
+  const [effectiveFrom, setEffectiveFrom] = useState(todayISO().slice(0, 7));
   const [confirmReset, setConfirmReset] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
 
@@ -39,10 +43,16 @@ export default function Rules() {
   const save = () => {
     const { kopriName, ...rest } = form;
     void kopriName;
-    updateRules(rest);
+    const ok = updateRules(rest, depositChanged && hasDeposits ? effectiveFrom : undefined);
+    if (ok === false) return;
+    setEffectiveFrom(todayISO().slice(0, 7));
     setSaved(true);
     setTimeout(() => setSaved(false), 2500);
   };
+
+  // Deposit rule changes only count from a chosen month once deposits exist.
+  const depositChanged = depositRulesChanged(state.rules, form);
+  const hasDeposits = state.events.some((e) => e.type === "MEMBER_CONTRIBUTION");
 
   const dirty = JSON.stringify(form) !== JSON.stringify((() => {
     const { kopriName, ...rest } = state.rules || {};
@@ -111,6 +121,11 @@ export default function Rules() {
           {Number(form.depositDeadlineDay) < Number(form.depositDueDay) && (
             <div className="small muted" style={{ marginTop: 8 }}>
               The deadline day is before the due day, so the deadline falls in the following month.
+            </div>
+          )}
+          {depositChanged && hasDeposits && (
+            <div className="form-grid" style={{ marginTop: 10 }}>
+              <EffectiveFromField value={effectiveFrom} onChange={setEffectiveFrom} what="The new deposit rule" />
             </div>
           )}
         </Card>

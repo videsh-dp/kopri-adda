@@ -27,7 +27,7 @@ export default function Ledger() {
   const [filter, setFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [query, setQuery] = useState("");
-  const { deleteEvent } = useKopri();
+  const { deleteEvent, isLocked } = useKopri();
   const [showAdd, setShowAdd] = useState(false);
   const [editEvent, setEditEvent] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null); // event to delete
@@ -177,6 +177,11 @@ export default function Ledger() {
                         {formatINR(e.running)}
                       </td>
                       <td className="num" style={{ width: 64 }}>
+                        {/* Entries in a closed year can't be changed. */}
+                        {isLocked(e) ? (
+                          <span className="lock-mark" title="Closed year: reopen the year on Year End to change this">🔒</span>
+                        ) : (
+                        <>
                         {/* Year-end interest entries are split per installment: delete to undo, don't edit. */}
                         {!YEAR_END_INTEREST_TYPES.includes(e.type) && (
                           <button
@@ -196,6 +201,8 @@ export default function Ledger() {
                         >
                           <IconTrash width={13} height={13} />
                         </button>
+                        </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -216,8 +223,7 @@ export default function Ledger() {
         onClose={() => setEditEvent(null)}
         editEvent={editEvent}
         onDelete={(ev) => {
-          deleteEvent(ev.id);
-          toast("Transaction deleted.");
+          if (deleteEvent(ev.id)) toast("Transaction deleted.");
           setEditEvent(null);
         }}
       />
@@ -226,8 +232,7 @@ export default function Ledger() {
         onClose={() => setDeleteConfirm(null)}
         onConfirm={() => {
           if (deleteConfirm) {
-            deleteEvent(deleteConfirm.id);
-            toast(`Transaction deleted.`);
+            if (deleteEvent(deleteConfirm.id)) toast(`Transaction deleted.`);
           }
           setDeleteConfirm(null);
         }}

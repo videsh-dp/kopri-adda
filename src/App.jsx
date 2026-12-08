@@ -14,6 +14,7 @@ import CashBank from "./pages/CashBank.jsx";
 import YearEnd from "./pages/YearEnd.jsx";
 import Reports from "./pages/Reports.jsx";
 import Rules from "./pages/Rules.jsx";
+import Backup from "./pages/Backup.jsx";
 import { ToastHost } from "./components/ui.jsx";
 
 export default function App() {
@@ -33,6 +34,7 @@ export default function App() {
           <Route path="/cash-bank" element={<CashBank />} />
           <Route path="/year-end" element={<YearEnd />} />
           <Route path="/reports" element={<Reports />} />
+          <Route path="/backup" element={<Backup />} />
           <Route path="/rules" element={<Rules />} />
         </Route>
         <Route path="/members/:id/statement" element={<Statement />} />

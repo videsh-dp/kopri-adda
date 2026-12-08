@@ -64,6 +64,7 @@ export function StatusBadge({ status }) {
     draft: <Badge tone="gray">{t("Draft")}</Badge>,
     overdue: <Badge tone="red" dot>{t("Late")}</Badge>,
     completed: <Badge tone="green" dot>{t("Closed")}</Badge>,
+    closed: <Badge tone="green" dot>{t("Closed early")}</Badge>,
     defaulted: <Badge tone="red" dot>{t("Not paying")}</Badge>,
     paid: <Badge tone="green" dot>{t("Paid")}</Badge>,
     due: <Badge tone="amber" dot>{t("Due")}</Badge>,
