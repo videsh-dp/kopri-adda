@@ -44,6 +44,7 @@ Once opened, the app keeps working offline because all data is already on the de
 | `npm run test:ui` | End-to-end UI test in headless Chrome (needs `CHROME_PATH` if Chrome isn't in the default location, and the dev server running) |
 | `npm run test:mobile` | Phone layout check in headless Chrome: every screen fits 360px, tab bar and More sheet work, PWA manifest is wired (dev server running) |
 | `npm run test:accounts` | Accounts tree in headless Chrome: totals match the dashboard, expand/collapse, details and drill-down, phone fit (dev server running) |
+| `npm run test:safety` | Closed-year lock and reopen, effective-dated deposit rules, loss year, backup file make/read/restore (also part of `npm test`) |
 | `npm run test:loan-terms` | Loan page on phone and desktop: late fee per EMI (waive / set), editable late fee when paying, payment history, early close and undo (dev server running) |
 
 ## Running multiple Kopris
@@ -130,6 +131,9 @@ Balances are **never stored** — they're always *derived* from the event stream
 - **Migration** — state saved by earlier single-Kopri versions (`kopri:state:v1`) is wrapped into the root shape automatically on first load; the v1 key is removed.
 - **Session cookie** `kopri_session` — small metadata (app version, last-saved timestamp, data hash, Kopri count) kept under the ~4 KB cookie limit. Used to detect data changes across tabs.
 - Changes sync automatically between open tabs.
+- **Backup page** (`/backup`, a temporary data saver until there is a server): one-tap *Save backup now* writes one JSON file with every Kopri (share sheet on phones, download on computers); *Restore from a backup* replaces the data after a preview, keeping the current data as a copy first; up to 5 automatic daily copies are kept on the device (`kopri:snapshots`); on Chrome/Edge desktops a chosen file can be kept updated after every change. The app asks for persistent storage (`navigator.storage.persist()`) and shows a reminder when the last backup is over 7 days old and data has changed.
+- **Closed years**: saving the year-end split locks everything dated up to that year end (and the year's payouts). *Reopen year* on Year End (newest year first) removes the split and payouts so the year can be fixed.
+- **Deposit rules are effective-dated**: `rules.depositRuleHistory` and `member.depositHistory` keep `{ from: "YYYY-MM", values }` entries, so a new amount, due day, deadline or late fee only counts from the chosen month.
 - **Kopri Rules → Data & Storage** has *Reset this Kopri to demo data* and *Wipe ALL Kopris & start fresh* buttons.
 
 ## Roadmap

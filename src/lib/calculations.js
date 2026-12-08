@@ -988,10 +988,63 @@ export function addMonthsYM(ym, n) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
-export function monthlyDepositOf(member, rules = DEFAULT_RULES) {
+// ---------------------------------------------------------------------------
+// Effective-dated deposit rules
+//
+// Changing the deposit amount or the due/deadline days must not re-grade
+// months that already happened. So a change is stored with the month it
+// starts from:
+//   rules.depositRuleHistory = [{ from: "YYYY-MM", values: { ...DEPOSIT_RULE_KEYS } }]
+//   member.depositHistory    = [{ from: "YYYY-MM", values: { monthlyDeposit } }]
+// A month uses the last entry whose `from` is on or before it. The plain
+// fields (rules.depositDueDay, member.monthlyDeposit, …) always hold the
+// newest values, and are used for every month when there is no history.
+// ---------------------------------------------------------------------------
+export const DEPOSIT_RULE_KEYS = [
+  "defaultMonthlyDeposit",
+  "depositDueDay",
+  "depositDeadlineDay",
+  "depositLateFeeType",
+  "depositLateFeeFixed",
+  "depositLateFeePercent",
+];
+export const FIRST_MONTH = "0000-01"; // "from the very start"
+
+function entryFor(history, ym) {
+  if (!Array.isArray(history) || history.length === 0 || !ym) return null;
+  let found = null;
+  for (const e of history) if (e.from <= ym && (!found || e.from >= found.from)) found = e;
+  return found;
+}
+
+// The Kopri's deposit rules as they were in month `ym`.
+export function rulesForMonth(rules, ym) {
+  const e = entryFor(rules?.depositRuleHistory, ym);
+  return e ? { ...rules, ...e.values } : rules;
+}
+
+// Record a change that applies from month `from` onward. Months before
+// `from` keep what they had; any later change already planned is replaced.
+export function effectiveChange(history, oldValues, newValues, from) {
+  const list = Array.isArray(history) && history.length ? history : [{ from: FIRST_MONTH, values: oldValues }];
+  const kept = list.filter((e) => e.from < from);
+  return [...kept, { from, values: newValues }].sort((a, b) => a.from.localeCompare(b.from));
+}
+
+export function pickDepositRules(rules) {
+  return Object.fromEntries(DEPOSIT_RULE_KEYS.map((k) => [k, rules?.[k]]));
+}
+
+export function depositRulesChanged(oldRules, patch) {
+  return DEPOSIT_RULE_KEYS.some((k) => k in (patch || {}) && String(patch[k] ?? "") !== String(oldRules?.[k] ?? ""));
+}
+
+// A member's monthly deposit. With `ym`, the amount that applied that month.
+export function monthlyDepositOf(member, rules = DEFAULT_RULES, ym = null) {
   if (!isDepositor(member)) return 0;
-  const own = member.monthlyDeposit;
-  if (own === undefined || own === null || own === "") return Number(rules.defaultMonthlyDeposit) || 0;
+  const e = entryFor(member.depositHistory, ym);
+  const own = e ? e.values?.monthlyDeposit : member.monthlyDeposit;
+  if (own === undefined || own === null || own === "") return Number(rulesForMonth(rules, ym).defaultMonthlyDeposit) || 0;
   return Number(own) || 0;
 }
 
@@ -1022,12 +1075,12 @@ export function depositLateFee(expected, rules = DEFAULT_RULES) {
 // due (due date reached, deadline not yet), upcoming.
 export function deriveDeposits(member, events, rulesIn = DEFAULT_RULES, today = todayISO()) {
   const rules = { ...DEFAULT_RULES, ...rulesIn };
-  const amount = monthlyDepositOf(member, rules);
+  const amount = monthlyDepositOf(member, rules, today.slice(0, 7));
   const contributions = events
     .filter((e) => e.memberId === member.id && e.type === EVENT_TYPES.CONTRIBUTION && !e.lumpSum)
     .sort((a, b) => (a.date === b.date ? String(a.createdAt).localeCompare(String(b.createdAt)) : a.date.localeCompare(b.date)));
   const empty = { months: [], amount, expected: 0, paid: 0, arrears: 0, lateMonths: 0, lateFeesDue: 0, advance: 0, current: null };
-  if (!isDepositor(member) || amount <= 0) return empty;
+  if (!isDepositor(member)) return empty;
 
   const start = (member.depositStartMonth || member.joinedAt || today).slice(0, 7);
   let end = today.slice(0, 7);
@@ -1040,7 +1093,11 @@ export function deriveDeposits(member, events, rulesIn = DEFAULT_RULES, today = 
   for (let ym = start; ym <= end && keys.length < 600; ym = addMonthsYM(ym, 1)) keys.push(ym);
   if (keys.length === 0) return empty;
 
-  const months = keys.map((ym) => ({ month: ym, ...depositDates(ym, rules), expected: amount, paid: 0, paidDate: null, eventIds: [] }));
+  // Each month uses the amount and dates that applied in that month.
+  const months = keys
+    .map((ym) => ({ month: ym, ...depositDates(ym, rulesForMonth(rules, ym)), expected: monthlyDepositOf(member, rules, ym), paid: 0, paidDate: null, eventIds: [] }))
+    .filter((m) => m.expected > 0);
+  if (months.length === 0) return empty;
   const byKey = Object.fromEntries(months.map((m, i) => [m.month, i]));
   const credit = (m, amt, e) => {
     const take = Math.min(Math.max(m.expected - m.paid, 0), amt);
@@ -1091,7 +1148,7 @@ export function deriveDeposits(member, events, rulesIn = DEFAULT_RULES, today = 
     else m.status = "upcoming";
     m.left = fullyPaid ? 0 : left;
     m.isLate = m.status === "late" || m.status === "paid_late";
-    m.lateFee = m.isLate ? depositLateFee(m.expected, rules) : 0;
+    m.lateFee = m.isLate ? depositLateFee(m.expected, rulesForMonth(rules, m.month)) : 0;
     m.lateFeePaid = round2(feesPaid[m.month] || 0);
     m.lateFeeDue = round2(Math.max(0, m.lateFee - m.lateFeePaid));
     expected += m.expected;

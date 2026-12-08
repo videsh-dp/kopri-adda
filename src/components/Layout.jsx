@@ -25,7 +25,10 @@ import {
   IconClose,
   IconTree,
   IconCash,
+  IconBackup,
 } from "./Icons.jsx";
+import { backupReminder, readBackupMeta, writeBackupMeta } from "../lib/backup.js";
+import { useBackupMeta, saveBackupNow } from "../pages/Backup.jsx";
 
 // Daily work first; the accounting pages live under "Manager tools".
 const NAV = [
@@ -47,6 +50,7 @@ const NAV = [
       { to: "/accounts", label: "Accounts", icon: IconTree },
       { to: "/year-end", label: "Year end", icon: IconYearEnd },
       { to: "/reports", label: "Reports", icon: IconReport },
+      { to: "/backup", label: "Backup", title: "Backup and restore", icon: IconBackup },
       { to: "/rules", label: "Settings", title: "Kopri settings", icon: IconRules },
     ],
   },
@@ -217,6 +221,44 @@ function MoreSheet({ open, onClose, onLanguage }) {
   );
 }
 
+// A gentle nudge when the last backup is a week old and data has changed.
+function BackupReminder() {
+  const { root, t } = useKopri();
+  const meta = useBackupMeta();
+  const navigate = useNavigate();
+  const snoozed = meta?.snoozeUntil && new Date(meta.snoozeUntil) > new Date();
+  const due = !snoozed && backupReminder(meta, root);
+  if (!due) return null;
+  const later = () => {
+    const tomorrow = new Date(Date.now() + 86400000).toISOString();
+    writeBackupMeta({ ...(readBackupMeta() || {}), snoozeUntil: tomorrow });
+  };
+  return (
+    <div className="install-banner backup-banner" role="status">
+      <div className="install-banner-icon">
+        <IconBackup width={20} height={20} />
+      </div>
+      <div className="grow">
+        <div style={{ fontWeight: 700 }}>{due.never ? t("Save a backup of your data") : t("Time to save a backup")}</div>
+        <div className="small">
+          {due.never
+            ? t("Your data is only on this device. A backup file keeps it safe.")
+            : t("Last backup was {n} days ago.", { n: due.days })}{" "}
+          <button className="link-btn" onClick={() => navigate("/backup")}>
+            {t("More")}
+          </button>
+        </div>
+      </div>
+      <button className="btn btn-primary btn-sm" onClick={() => saveBackupNow(root)}>
+        {t("Save backup")}
+      </button>
+      <button className="icon-btn" onClick={later} aria-label={t("Later")} title={t("Later")}>
+        <IconClose />
+      </button>
+    </div>
+  );
+}
+
 function InstallBanner() {
   const { t } = useKopri();
   const { mode, install } = useInstallApp();
@@ -329,7 +371,12 @@ export default function Layout() {
             अ {t("Language")}
           </button>
           <div>FY starts {formatDate(`${todayISO().slice(0, 4)}-${rules.financialYearStart || "04-01"}`).slice(0, -5)}</div>
-          <div style={{ marginTop: 2 }}>Stored locally in this browser</div>
+          <div style={{ marginTop: 2 }}>
+            Stored only in this browser ·{" "}
+            <NavLink to="/backup" style={{ textDecoration: "underline" }}>
+              backup
+            </NavLink>
+          </div>
         </div>
       </aside>
 
@@ -349,6 +396,7 @@ export default function Layout() {
           </span>
         </header>
         <main className="content">
+          <BackupReminder />
           <InstallBanner />
           <Outlet />
         </main>

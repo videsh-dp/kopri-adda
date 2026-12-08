@@ -20,7 +20,7 @@ const PAYMENT_TYPES = [EVENT_TYPES.PRINCIPAL_PAYMENT, EVENT_TYPES.INTEREST_PAYME
 export default function LoanDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { state, deleteEvent, addEvent, updateLoan } = useKopri();
+  const { state, deleteEvent, addEvent, updateLoan, isLocked } = useKopri();
   const [confirmWriteOff, setConfirmWriteOff] = useState(false);
   const [arrearsPay, setArrearsPay] = useState(null); // { amount, date } while collecting arrears
   const [showRepay, setShowRepay] = useState(null); // quick-pay preset for the event modal
@@ -349,7 +349,9 @@ export default function LoanDetail() {
                               Collect fee
                             </Button>
                           )}
-                          {recorded.map((ev) => (
+                          {recorded.map((ev) => isLocked(ev) ? (
+                            <span key={ev.id} className="lock-mark" title="Closed year: reopen the year on Year End to change this">🔒</span>
+                          ) : (
                             <span key={ev.id} className="row" style={{ gap: 2 }}>
                               <button
                                 className="btn btn-sm btn-ghost"
@@ -473,7 +475,8 @@ export default function LoanDetail() {
                   </div>
                 </div>
                 <div className="pay-item-amt">{formatINR(ev.amount, { precise: true })}</div>
-                {ev.type !== EVENT_TYPES.LOAN_WRITE_OFF && !ev.closure && (
+                {isLocked(ev) && <span className="lock-mark" title="Closed year: reopen the year on Year End to change this">🔒</span>}
+                {ev.type !== EVENT_TYPES.LOAN_WRITE_OFF && !ev.closure && !isLocked(ev) && (
                   <div className="pay-item-actions">
                     <button className="btn btn-sm btn-ghost" onClick={() => setEditEvent(ev)} title="Edit this payment" style={{ padding: "4px 8px", borderRadius: 8 }}>
                       <IconEdit width={13} height={13} />
@@ -515,9 +518,14 @@ export default function LoanDetail() {
         open={confirmReopen}
         onClose={() => setConfirmReopen(false)}
         onConfirm={() => {
-          for (const e of state.events) if (e.loanId === loan.id && e.closure) deleteEvent(e.id);
-          updateLoan(loan.id, { closedOn: null, closure: null });
+          const payoff = state.events.filter((e) => e.loanId === loan.id && e.closure);
           setConfirmReopen(false);
+          if (payoff.some(isLocked)) {
+            toast("This early close is in a closed year. Reopen the year on Year End first.", { duration: 7000 });
+            return;
+          }
+          for (const e of payoff) deleteEvent(e.id);
+          updateLoan(loan.id, { closedOn: null, closure: null });
           toast("Early close undone. The loan is open again.");
         }}
         title="Undo early close?"
@@ -540,8 +548,7 @@ export default function LoanDetail() {
         onClose={() => setEditEvent(null)}
         editEvent={editEvent}
         onDelete={(ev) => {
-          deleteEvent(ev.id);
-          toast("Payment deleted.");
+          if (deleteEvent(ev.id)) toast("Payment deleted.");
         }}
       />
       <ConfirmModal
@@ -549,8 +556,7 @@ export default function LoanDetail() {
         onClose={() => setDeleteConfirm(null)}
         onConfirm={() => {
           if (deleteConfirm) {
-            deleteEvent(deleteConfirm.id);
-            toast("Payment deleted.");
+            if (deleteEvent(deleteConfirm.id)) toast("Payment deleted.");
           }
           setDeleteConfirm(null);
         }}

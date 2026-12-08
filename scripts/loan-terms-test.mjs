@@ -111,7 +111,7 @@ try {
         const len = await input.evaluate((el) => el.value.length);
         for (let k = 0; k < len; k++) await page.keyboard.press("Backspace");
         await input.type("37");
-        await clickText(page, ".modal button", "Record payment");
+        await clickText(page, ".modal button", "Save payment");
         const hist = await bodyText(page);
         ok(`${label}: edited late fee is recorded`, hist.includes("₹37.00") && hist.includes("set by hand"));
       }

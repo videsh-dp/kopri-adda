@@ -2167,3 +2167,39 @@ button.acct-toggle:hover { background: var(--bg-soft); color: var(--text); }
 .pay-item-title { font-weight: 650; font-size: 13.5px; }
 .pay-item-amt { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pay-item-actions { display: flex; gap: 2px; flex-shrink: 0; }
+
+/* Closed financial years */
+.lock-mark {
+  display: inline-block;
+  font-size: 13px;
+  padding: 4px 8px;
+  opacity: 0.7;
+  cursor: help;
+}
+.year-closed-note { line-height: 1.5; }
+
+/* Backup page */
+.backup-status { margin-bottom: 12px; font-size: 14.5px; }
+.backup-main-btn { min-height: 48px; font-size: 15.5px; padding: 0 22px; }
+.backup-auto {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.backup-persist { margin-top: 14px; }
+.backup-summary {
+  background: var(--bg-soft);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+.backup-banner .link-btn { font-size: inherit; }
+.backup-banner { flex-wrap: wrap; }
+.backup-banner .grow { min-width: 0; flex: 1 1 60%; }
+@media (max-width: 560px) {
+  .backup-banner > .btn { order: 3; flex: 1 1 100%; min-height: 42px; }
+}

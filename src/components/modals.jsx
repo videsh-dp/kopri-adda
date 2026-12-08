@@ -21,6 +21,7 @@ import {
   splitPayAmount,
   memberRole,
   monthlyDepositOf,
+  FIRST_MONTH,
   isDepositor,
   eligibleReferrers,
   loanReferralError,
@@ -275,8 +276,36 @@ function blankMember(rules, role) {
   };
 }
 
+// "From which month?" for a change to deposit rules. Months before the chosen
+// one keep their old amount and dates, so they are not marked late afresh.
+export function effectiveFromOptions(closedThrough) {
+  const thisMonth = todayISO().slice(0, 7);
+  const firstOpen = closedThrough ? addMonthsYM(closedThrough.slice(0, 7), 1) : FIRST_MONTH;
+  return [
+    [thisMonth, "From this month"],
+    [addMonthsYM(thisMonth, 1), "From next month"],
+    [firstOpen, closedThrough ? `All months since the books were closed (${formatDate(closedThrough)})` : "All months, also past ones (fixing a mistake)"],
+  ];
+}
+
+export function EffectiveFromField({ value, onChange, what = "This change" }) {
+  const { closedThrough } = useKopri();
+  return (
+    <Field label="Starts from" hint={`${what} only counts from this month. Earlier months keep what they had, so they are not marked late afresh.`}>
+      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Starts from">
+        {effectiveFromOptions(closedThrough).map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 export function MemberFormModal({ open, onClose, editMember = null, defaultRole = MEMBER_ROLES.DEPOSITOR, onCreated }) {
   const { state, addMember, updateMember, t } = useKopri();
+  const [effectiveFrom, setEffectiveFrom] = useState(todayISO().slice(0, 7));
   const makeForm = () =>
     editMember
       ? {
@@ -295,6 +324,7 @@ export function MemberFormModal({ open, onClose, editMember = null, defaultRole 
     if (open && !wasOpen.current) {
       setForm(makeForm());
       setInitialContribution("0");
+      setEffectiveFrom(todayISO().slice(0, 7));
     }
     wasOpen.current = open;
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -302,6 +332,10 @@ export function MemberFormModal({ open, onClose, editMember = null, defaultRole 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const deposits = form.role !== MEMBER_ROLES.BORROWER;
   const valid = form.name.trim().length > 0 && (!deposits || Number(form.monthlyDeposit) >= 0);
+  // Changing the amount of someone who already pays: ask from which month.
+  const amountChanged =
+    !!editMember && deposits && Number(form.monthlyDeposit || 0) !== monthlyDepositOf(editMember, state.rules, todayISO().slice(0, 7));
+  const hasDeposits = !!editMember && state.events.some((e) => e.memberId === editMember.id && e.type === "MEMBER_CONTRIBUTION");
 
   const submit = () => {
     if (!valid) return;
@@ -312,7 +346,12 @@ export function MemberFormModal({ open, onClose, editMember = null, defaultRole 
       depositStartMonth: deposits ? form.depositStartMonth : "",
     };
     if (editMember) {
-      updateMember(editMember.id, profile);
+      // Leave the amount alone unless it really changed, so no history is made.
+      if (!amountChanged) {
+        if (editMember.monthlyDeposit === undefined) delete profile.monthlyDeposit;
+        else profile.monthlyDeposit = editMember.monthlyDeposit;
+      }
+      if (updateMember(editMember.id, profile, amountChanged && hasDeposits ? effectiveFrom : undefined) === false) return;
     } else {
       const id = uid("m");
       addMember({ ...profile, id }, deposits ? Number(initialContribution) || 0 : 0);
@@ -367,6 +406,7 @@ export function MemberFormModal({ open, onClose, editMember = null, defaultRole 
             <NumberInput value={form.monthlyDeposit} onChange={set("monthlyDeposit")} min="0" />
           </Field>
         )}
+        {amountChanged && hasDeposits && <EffectiveFromField value={effectiveFrom} onChange={setEffectiveFrom} what="The new amount" />}
         {editMember && (
           <Field label="Status">
             <Choice
@@ -993,12 +1033,9 @@ export function EventFormModal({ open, onClose, preset = {}, editEvent = null, o
         ? { ...base, type: EVENT_TYPES.ADJUSTMENT, sign: form.sign }
         : { ...base, type: form.type };
 
-    if (editEvent) {
-      updateEvent(editEvent.id, payload);
-    } else {
-      addEvent(payload);
-    }
-    onClose();
+    // A date in a closed year is refused (the reason shows as a message); keep the form open then.
+    const saved = editEvent ? updateEvent(editEvent.id, payload) : addEvent(payload);
+    if (saved !== false) onClose();
   };
 
   const typeOptions = [

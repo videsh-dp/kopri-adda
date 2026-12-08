@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useKopri } from "../state/KopriContext.jsx";
-import { depositSummary, financialYearOf, financialYearBounds, addMonthsYM } from "../lib/calculations.js";
+import { depositSummary, financialYearOf, financialYearBounds, addMonthsYM, rulesForMonth } from "../lib/calculations.js";
 import { formatINR, formatDate, todayISO } from "../lib/format.js";
 import { Card, StatCard, Button, EmptyState, MemberCell } from "../components/ui.jsx";
 import { EventFormModal } from "../components/modals.jsx";
@@ -34,7 +34,7 @@ export function lateFeeRuleText(rules) {
 export default function Deposits() {
   const { state } = useKopri();
   const navigate = useNavigate();
-  const rules = state.rules;
+  const rules = rulesForMonth(state.rules, todayISO().slice(0, 7)); // this month's rule
   const today = todayISO();
   const thisMonth = today.slice(0, 7);
   const [fy, setFy] = useState(() => financialYearOf(today, rules.financialYearStart));
